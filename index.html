@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Parallel-World Chess (Two Boards)</title>
+  <style>
+    :root{
+      --bg:#0b0f14; --card:#121821; --muted:#90a4b8; --text:#e9eef6; --btn:#1b2533;
+      --sqL:#233746; --sqD:#162734; --sel:#ffd166; --ring:#72ddf7; --accent:#6ca6ff;
+    }
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,Apple Color Emoji,Segoe UI Emoji}
+    .wrap{min-height:100%;display:flex;flex-direction:column;gap:12px;padding:16px}
+    header{display:flex;flex-direction:column;gap:6px}
+    h1{margin:0;font-size:20px}
+    .muted{color:var(--muted);font-size:12px}
+    .controls{display:flex;gap:8px;flex-wrap:wrap}
+    .btn{background:var(--btn);color:var(--text);border:1px solid #26344a;border-radius:12px;padding:10px 12px;font-size:14px;touch-action:manipulation}
+    .btn:active{transform:translateY(1px)}
+    .boards{display:grid;grid-template-columns:1fr;gap:12px}
+    @media(min-width:720px){.boards{grid-template-columns:1fr 1fr}}
+    .card{background:var(--card);border:1px solid #1f2a3b;border-radius:16px;padding:12px}
+    .cardhead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+    .label{font-weight:600}
+    .board{display:grid;grid-template-columns:repeat(8,1fr);border:2px solid #29364a;border-radius:8px;overflow:hidden;max-width:92vw;margin:0 auto}
+    .sq{width:11.5vw;height:11.5vw;max-width:66px;max-height:66px;display:flex;align-items:center;justify-content:center;font-size:28px;user-select:none;-webkit-tap-highlight-color:transparent}
+    .light{background:var(--sqL)} .dark{background:var(--sqD)}
+    .sq.sel{outline:2px solid var(--accent);outline-offset:-2px}
+    .sq.legal{box-shadow:inset 0 0 0 3px var(--sel)}
+    .status{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px}
+    .badge{font-size:11px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Parallel-World Chess（2盤チェス）</h1>
+      <div class="muted">動いた駒は同座標で反対の盤にテレポート｜キングを取ったら勝ち｜モバイル向け・単一HTML</div>
+      <div class="controls">
+        <button id="ai" class="btn">Vs ランダムAI：ON</button>
+        <button id="resetDemo" class="btn">リセット（デモ）</button>
+        <button id="resetMirror" class="btn">リセット（ミラー）</button>
+      </div>
+    </header>
+
+    <div class="boards">
+      <div class="card">
+        <div class="cardhead"><div class="label">Board A</div><div class="badge">parallel</div></div>
+        <div id="boardA" class="board" aria-label="Board A"></div>
+      </div>
+      <div class="card">
+        <div class="cardhead"><div class="label">Board B</div><div class="badge">mirror</div></div>
+        <div id="boardB" class="board" aria-label="Board B"></div>
+      </div>
+    </div>
+
+    <div class="card"><div class="status"><div id="status">White to move</div><div id="thinking" class="badge"></div></div></div>
+  </div>
+
+  <script>
+    // ======== Core Types / Utils ========
+    const U = { wK:'\u2654', wQ:'\u2655', wR:'\u2656', wB:'\u2657', wN:'\u2658', wP:'\u2659', bK:'\u265A', bQ:'\u265B', bR:'\u265C', bB:'\u265D', bN:'\u265E', bP:'\u265F' };
+    const FILES = ['a','b','c','d','e','f','g','h'];
+    const RANKS = [8,7,6,5,4,3,2,1];
+    function empty8(){ return Array.from({length:8},()=>Array(8).fill(null)); }
+    function clone(b){ return b.map(r=>r.slice()); }
+    function glyph(p){ return U[p.color + p.type] || ''; }
+    function in8(r,c){ return r>=0&&r<8&&c>=0&&c<8; }
+    function otherBoard(b){ return b==='A'?'B':'A'; }
+
+    // ======== Initial Position ========
+    function startChess(){
+      const A = empty8(), B = empty8();
+      const back = ['R','N','B','Q','K','B','N','R'];
+      for(let c=0;c<8;c++){ A[6][c] = {color:'w',type:'P'}; A[1][c] = {color:'b',type:'P'}; }
+      for(let c=0;c<8;c++){ A[7][c] = {color:'w',type:back[c]}; A[0][c] = {color:'b',type:back[c]}; }
+      return {A,B};
+    }
+
+    // ======== Move Generation (no check rules, no castling/en-passant) ========
+    function rays(board, r, c, dirs, color){
+      const out=[]; for(const [dr,dc] of dirs){ let nr=r+dr, nc=c+dc; while(in8(nr,nc)){ const t=board[nr][nc]; if(!t){ out.push([nr,nc]); } else { if(t.color!==color) out.push([nr,nc]); break; } nr+=dr; nc+=dc; }
+      } return out; }
+    function steps(board, r, c, deltas, color){ const out=[]; for(const [dr,dc] of deltas){ const nr=r+dr, nc=c+dc; if(!in8(nr,nc)) continue; const t=board[nr][nc]; if(!t || t.color!==color) out.push([nr,nc]); } return out; }
+
+    function pawnMoves(board, r, c, color){
+      const out=[]; const dir = color==='w' ? -1 : 1; // white up
+      const f1 = r+dir; if(in8(f1,c) && !board[f1][c]){ out.push([f1,c]); const sr = color==='w'?6:1; const f2=r+2*dir; if(r===sr && in8(f2,c) && !board[f1][c] && !board[f2][c]) out.push([f2,c]); }
+      for(const dc of [-1,1]){ const nr=r+dir, nc=c+dc; if(!in8(nr,nc)) continue; const t=board[nr][nc]; if(t && t.color!==color) out.push([nr,nc]); }
+      return out;
+    }
+
+    function legalFor(board, r, c){
+      const p = board[r][c]; if(!p) return [];
+      switch(p.type){
+        case 'P': return pawnMoves(board,r,c,p.color);
+        case 'N': return steps(board,r,c, [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]], p.color);
+        case 'K': return steps(board,r,c, [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]], p.color);
+        case 'B': return rays(board,r,c, [[-1,-1],[-1,1],[1,-1],[1,1]], p.color);
+        case 'R': return rays(board,r,c, [[-1,0],[1,0],[0,-1],[0,1]], p.color);
+        case 'Q': return rays(board,r,c, [[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]], p.color);
+      }
+      return [];
+    }
+
+    // ======== DOM / State ========
+    const elA = document.getElementById('boardA');
+    const elB = document.getElementById('boardB');
+    const statusEl = document.getElementById('status');
+    const thinkingEl = document.getElementById('thinking');
+
+    let state = startChess();
+    let turn = 'w';
+    let selected = null; // {r,c,board}
+    let legal = [];
+    let vsAI = true; let winner=null;
+
+    function squareName(r,c){ return FILES[c]+RANKS[r]; }
+    function glyphFor(p){ return glyph(p); }
+
+    function winnerCheck(){
+      let wK=false,bK=false; for(const which of ['A','B']){ for(let r=0;r<8;r++){ for(let c=0;c<8;c++){ const p=state[which][r][c]; if(p?.type==='K'){ if(p.color==='w') wK=true; else bK=true; } } } }
+      if(!wK) return 'Black'; if(!bK) return 'White'; return null;
+    }
+
+    function redraw(){ statusEl.textContent = winner ? (winner+" wins!") : ((turn==='w'? 'White':'Black')+" to move"); drawBoard(elA,'A'); drawBoard(elB,'B'); }
+
+    function drawBoard(root, which){
+      root.innerHTML=''; const b=state[which];
+      for(let r=0;r<8;r++){
+        for(let c=0;c<8;c++){
+          const btn=document.createElement('button');
+          btn.className='sq '+(((r+c)%2)?'dark':'light');
+          const piece=b[r][c]; if(piece){ btn.textContent=glyphFor(piece); btn.style.fontSize = piece.type==='K' ? '30px':'28px'; }
+          if(selected && selected.board===which && selected.r===r && selected.c===c) btn.classList.add('sel');
+          if(selected && selected.board===which && legal.some(([lr,lc])=>lr===r&&lc===c)) btn.classList.add('legal');
+          btn.title = squareName(r,c)+(piece? (': '+(piece.color==='w'?'White ':'Black ')+piece.type):'');
+          btn.addEventListener('click',()=> onTap(which,r,c));
+          btn.addEventListener('touchstart',()=> onTap(which,r,c), {passive:true});
+          root.appendChild(btn);
+        }
+      }
+    }
+
+    function onTap(which,r,c){ if(winner) return; const board=state[which]; const sq=board[r][c];
+      if(!selected){ if(sq && sq.color===turn){ selected={r,c,board:which}; legal=legalFor(board,r,c); redraw(); } return; }
+      const isLegal=(selected.board===which)&&legal.some(([lr,lc])=>lr===r&&lc===c);
+      if(isLegal){ applyMove({from:[selected.r,selected.c],to:[r,c],fromBoard:which}); return; }
+      if(sq && sq.color===turn && which===selected.board){ selected={r,c,board:which}; legal=legalFor(board,r,c); redraw(); return; }
+      selected=null; legal=[]; redraw();
+    }
+
+    function promoteIfNeeded(piece, r){
+      if(piece.type==='P'){
+        if(piece.color==='w' && r===0) return {color:piece.color,type:'Q'};
+        if(piece.color==='b' && r===7) return {color:piece.color,type:'Q'};
+      }
+      return piece;
+    }
+
+    function applyMove(m){
+      const fromB=m.fromBoard, toB=otherBoard(fromB);
+      const S={A:clone(state.A), B:clone(state.B)}; const bF=S[fromB], bT=S[toB];
+      const [fr,fc]=m.from, [tr,tc]=m.to; let moving=bF[fr][fc]; if(!moving) return;
+      // Handle promotion on landing square of source board
+      const cap1=bF[tr][tc];
+      moving = promoteIfNeeded(moving, tr);
+      bF[tr][tc]=moving; bF[fr][fc]=null;
+      if(cap1?.type==='K'){ state=S; endMove(); return; }
+      // Teleport to other board (capture if enemy)
+      const cap2=bT[tr][tc]; bT[tr][tc]=moving; bF[tr][tc]=null; state=S;
+      if(cap2?.type==='K'){ endMove(); return; }
+      endMove();
+    }
+
+    function endMove(){ selected=null; legal=[]; turn=(turn==='w'?'b':'w'); winner=winnerCheck(); redraw(); maybeAI(); }
+
+    function maybeAI(){ if(!vsAI||winner||turn!=='b') return; const all=[]; for(const which of ['A','B']){ const b=state[which]; for(let r=0;r<8;r++){ for(let c=0;c<8;c++){ const p=b[r][c]; if(!p||p.color!=='b') continue; const ls=legalFor(b,r,c); for(const [nr,nc] of ls){ all.push({from:[r,c],to:[nr,nc],fromBoard:which}); } } } }
+      if(!all.length) return; thinkingEl.textContent='AI thinking...'; setTimeout(()=>{ const pick=all[Math.random()*all.length|0]; applyMove(pick); thinkingEl.textContent=''; }, 350);
+    }
+
+    // Buttons
+    document.getElementById('ai').addEventListener('click',()=>{ vsAI=!vsAI; document.getElementById('ai').textContent='Vs ランダムAI：'+(vsAI?'ON':'OFF'); });
+    document.getElementById('resetDemo').addEventListener('click',()=>{ state=startChess(); turn='w'; winner=null; selected=null; legal=[]; redraw(); });
+    document.getElementById('resetMirror').addEventListener('click',()=>{ state=startChess(); state.B = clone(state.A); turn='w'; winner=null; selected=null; legal=[]; redraw(); });
+
+    redraw();
+  </script>
+</body>
+</html>
